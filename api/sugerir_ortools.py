@@ -69,6 +69,8 @@ def preparar_pedido(p):
         'dir': norm(p.get('direccion')), 'cli': norm_cliente(p.get('cliente')),
         'kg': float(p.get('peso_total_kg') or 0), 'pos': float(p.get('volumen_total_m3') or 0),
         'volcador': volcador, 'grua': (not volcador) and (not solo_hierro), 'largo': largo,
+        # Preferencia aprendida por camión (0..1), calculada del historial por zona y tipo de carga; vacía = neutral
+        'pref': {str(k): float(v) for k, v in (p.get('pref_camion') or {}).items()},
     }
 
 
@@ -225,12 +227,49 @@ def resolver(payload):
     rutas, distancias = [], 'n/a'
     if libres and camiones:
         puntos = [deposito] + [s['xy'] for s in libres]
-        M, distancias = matriz_calle(puntos)
+        if payload.get('distancias') == 'recta':
+            M, distancias = [[int(haversine_m(puntos[i], puntos[j]) * 1.35) for j in range(len(puntos))] for i in range(len(puntos))], 'recta'
+        else:
+            M, distancias = matriz_calle(puntos)
         k = len(libres)
         mgr = pywrapcp.RoutingIndexManager(k + 1, len(camiones), 0)
         rt = pywrapcp.RoutingModel(mgr)
-        cb = rt.RegisterTransitCallback(lambda i, j: M[mgr.IndexToNode(i)][mgr.IndexToNode(j)])
-        rt.SetArcCostEvaluatorOfAllVehicles(cb)
+        apr = payload.get('aprendido') or None
+        if apr:
+            # Costos aprendidos del uso de la app (no usan nombres de clientes como base):
+            #  - afinidad entre paradas: zonas que el ruteador suele mandar juntas -> el tramo entre ellas "cuesta" menos
+            #  - preferencia de camión por zona/tipo de carga -> visitar con un camión poco habitual "cuesta" algo más
+            w_af = float(apr.get('peso_afinidad_m', 3000))
+            w_cam = float(apr.get('peso_camion_m', 2000))
+            stop_de = {}
+            for s_i, s in enumerate(libres):
+                for p in s['pedidos']:
+                    stop_de[p['id']] = s_i + 1
+            AF = [[0.0] * (k + 1) for _ in range(k + 1)]
+            for a_id, b_id, sc in apr.get('pares') or []:
+                a, b = stop_de.get(a_id), stop_de.get(b_id)
+                if a and b and a != b:
+                    AF[a][b] = AF[b][a] = max(AF[a][b], float(sc))
+            PREF = []
+            for v, c in enumerate(camiones):
+                fila = [0] * (k + 1)
+                for s_i, s in enumerate(libres):
+                    vals = [p['pref'][c['codigo']] for p in s['pedidos'] if c['codigo'] in p['pref']]
+                    hay = any(p['pref'] for p in s['pedidos'])
+                    if hay:
+                        fila[s_i + 1] = int(w_cam * (1 - (sum(vals) / len(vals) if vals else 0.0)))
+                PREF.append(fila)
+
+            def costo_vehiculo(v):
+                def f(i, j):
+                    a, b = mgr.IndexToNode(i), mgr.IndexToNode(j)
+                    return max(0, M[a][b] - int(w_af * AF[a][b])) + (PREF[v][b] if b else 0)
+                return f
+            for v in range(len(camiones)):
+                rt.SetArcCostEvaluatorOfVehicle(rt.RegisterTransitCallback(costo_vehiculo(v)), v)
+        else:
+            cb = rt.RegisterTransitCallback(lambda i, j: M[mgr.IndexToNode(i)][mgr.IndexToNode(j)])
+            rt.SetArcCostEvaluatorOfAllVehicles(cb)
         for v, c in enumerate(camiones):
             rt.SetFixedCostOfVehicle(0 if carga[c['codigo']]['n'] > 0 else COSTO_CAMION_EXTRA_M, v)
         cap_kg = [max(0, int(c['tonelaje_max_kg'] - carga[c['codigo']]['kg'])) for c in camiones]
@@ -239,6 +278,21 @@ def resolver(payload):
         demanda_pos = [0] + [int(round(s['pos'] * 10)) for s in libres]
         rt.AddDimensionWithVehicleCapacity(rt.RegisterUnaryTransitCallback(lambda i: demanda_kg[mgr.IndexToNode(i)]), 0, cap_kg, True, 'kg')
         rt.AddDimensionWithVehicleCapacity(rt.RegisterUnaryTransitCallback(lambda i: demanda_pos[mgr.IndexToNode(i)]), 0, cap_pos, True, 'pos')
+        lim = payload.get('limites') or {}
+        # Aprendido del historial (límites blandos: se pueden pasar, pero cuesta):
+        #  - un camión no suele hacer más paradas por vuelta de las que hace el ruteador
+        #  - ni más km por vuelta de lo habitual
+        if lim.get('max_paradas'):
+            dim_p = 'paradas'
+            rt.AddDimension(rt.RegisterUnaryTransitCallback(lambda i: 1 if mgr.IndexToNode(i) else 0), 0, 10 ** 6, True, dim_p)
+            dp_ = rt.GetDimensionOrDie(dim_p)
+            for v in range(len(camiones)):
+                dp_.SetCumulVarSoftUpperBound(rt.End(v), int(lim['max_paradas']), int(lim.get('costo_parada_extra_m', 15000)))
+        if lim.get('max_km'):
+            rt.AddDimension(rt.RegisterTransitCallback(lambda i, j: M[mgr.IndexToNode(i)][mgr.IndexToNode(j)]), 0, 10 ** 9, True, 'distancia')
+            dd_ = rt.GetDimensionOrDie('distancia')
+            for v in range(len(camiones)):
+                dd_.SetCumulVarSoftUpperBound(rt.End(v), int(float(lim['max_km']) * 1000), 2)
         solver = rt.solver()
         for s_i, s in enumerate(libres):
             idx = mgr.NodeToIndex(s_i + 1)
@@ -252,6 +306,16 @@ def resolver(payload):
             if len(permitidos) < len(camiones):
                 rt.VehicleVar(idx).SetValues(permitidos + [-1])
             rt.AddDisjunction([idx], PENALIDAD_SIN_ASIGNAR)
+        if apr:
+            # Pares de zonas que el ruteador casi siempre manda juntas (afinidad alta): van en el mismo camión,
+            # salvo que sumados no entren en el camión más grande del día
+            umbral = float(apr.get('umbral_juntos', 0.7))
+            mayor_kg = max((c['tonelaje_max_kg'] for c in camiones), default=0)
+            for a_ in range(1, k + 1):
+                for b_ in range(a_ + 1, k + 1):
+                    if AF[a_][b_] >= umbral and libres[a_ - 1]['kg'] + libres[b_ - 1]['kg'] <= mayor_kg:
+                        va, vb = rt.VehicleVar(mgr.NodeToIndex(a_)), rt.VehicleVar(mgr.NodeToIndex(b_))
+                        solver.Add(va == vb)
         # el material largo no viaja con carga común: se exige solo si las dos paradas se hacen
         for a in range(k):
             for b in range(a + 1, k):

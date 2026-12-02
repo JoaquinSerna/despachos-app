@@ -9,7 +9,7 @@ import NotificacionBell from '../components/NotificacionBell'
 import { FRANJAS, vultaCerrada, vueltasCerradasPara } from '../lib/franjas'
 
 const TODAS_LAS_CARDS = [
-  { href: '/despachos',      icon: '📦', titulo: 'Nuevo pedido',       descripcion: 'Cargar solicitud de despacho',              disponible: true, roles: ['gerencia','ruteador','comercial'] },
+  { href: '/despachos',      icon: '📦', titulo: 'Nuevo pedido',       descripcion: 'Deshabilitado: las entregas se cargan en Wemul', disponible: false, roles: ['gerencia','ruteador','comercial'] },
   { href: '/materiales',     icon: '🏷️', titulo: 'Materiales',         descripcion: 'Maestro de productos y posiciones',          disponible: true, roles: ['gerencia','ruteador','admin_flota','deposito'] },
   { href: '/flota-base',     icon: '⚙️', titulo: 'Flota base',         descripcion: 'Camiones, posiciones y choferes habituales', disponible: true, roles: ['gerencia','admin_flota'] },
   { href: '/flota',          icon: '🚛', titulo: 'Flota del día',      descripcion: 'Configurar camiones y choferes',             disponible: true, roles: ['gerencia','admin_flota'] },
@@ -20,6 +20,7 @@ const TODAS_LAS_CARDS = [
   { href: '/fin-del-dia',    icon: '🌙', titulo: 'Fin del día',        descripcion: 'Reprogramar pedidos no entregados',          disponible: true, roles: ['gerencia','ruteador','admin_flota'] },
   { href: '/abastecimiento', icon: '🏭', titulo: 'Abastecimiento',     descripcion: 'Transferencias entre sucursales',            disponible: true, roles: ['gerencia','ruteador','deposito'] },
   { href: '/metricas',       icon: '📊', titulo: 'Métricas',           descripcion: 'Ocupación de flota y tiempos de ruta',       disponible: true, roles: ['gerencia','ruteador','admin_flota'] },
+  { href: '/laboratorio',    icon: '🧪', titulo: 'Laboratorio de sugerencias', descripcion: 'Probar los botones de sugerir contra lo programado a mano', disponible: true, roles: ['gerencia'] },
   { href: '/usuarios',       icon: '👥', titulo: 'Usuarios',           descripcion: 'Gestión de usuarios y permisos',             disponible: true, roles: ['gerencia'] },
   { href: '/stock',          icon: '🏷️', titulo: 'Stock',              descripcion: 'Consulta de stock por sucursal',             disponible: true, roles: ['gerencia','admin_flota','ruteador','deposito','comercial'] },
   { href: '/pallets',        icon: '📦', titulo: 'Pallets',            descripcion: 'Devolución y reintegro de pallets',          disponible: true, roles: ['gerencia','admin_flota','ruteador','deposito','comercial'] },
@@ -448,7 +449,7 @@ export default function Dashboard() {
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-semibold text-sm" style={{ color: '#254A96' }}>{card.titulo}</span>
                         {!card.disponible && (
-                          <span className="text-xs px-1.5 py-0.5 rounded-full bg-gray-100" style={{ color: '#B9BBB7' }}>Próximamente</span>
+                          <span className="text-xs px-1.5 py-0.5 rounded-full bg-gray-100" style={{ color: '#B9BBB7' }}>{card.href === '/despachos' ? 'Deshabilitado' : 'Próximamente'}</span>
                         )}
                         {card.href === '/programacion' && pedidosGrandes > 0 && (
                           <span className="text-xs px-2 py-0.5 rounded-full font-semibold"

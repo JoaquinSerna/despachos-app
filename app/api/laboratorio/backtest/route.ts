@@ -113,8 +113,14 @@ export async function GET(req: NextRequest) {
       km += kmEntre(prev, dep)
       kmV.push(km * 1.35)
     }
-    const p90 = (v: number[]) => { if (!v.length) return null; const s = [...v].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(s.length * 0.9))] }
-    const limites = { max_paradas: p90(paradasV), max_km: p90(kmV) ? Math.round(p90(kmV)!) : null, rutas: paradasV.length }
+    const pct = (v: number[], q: number) => { if (!v.length) return null; const s = [...v].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(s.length * q))] }
+    const promedio = (v: number[]) => v.length ? v.reduce((x, y) => x + y, 0) / v.length : null
+    const limites = {
+      max_paradas: pct(paradasV, 0.9), max_km: pct(kmV, 0.9) ? Math.round(pct(kmV, 0.9)!) : null,          // lo que el ruteador hace como mucho
+      paradas_tipicas: promedio(paradasV) ? Math.round(promedio(paradasV)! * 10) / 10 : null,               // lo que hace normalmente
+      km_tipicos: pct(kmV, 0.5) ? Math.round(pct(kmV, 0.5)!) : null,
+      rutas: paradasV.length,
+    }
 
     // a) Afinidad entre zonas: de los pares de pedidos que salieron el mismo día y vuelta, cuántos fueron en el mismo camión
     const pares = new Map<string, { tog: number; pres: number }>()

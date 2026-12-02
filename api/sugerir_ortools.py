@@ -270,8 +270,11 @@ def resolver(payload):
         else:
             cb = rt.RegisterTransitCallback(lambda i, j: M[mgr.IndexToNode(i)][mgr.IndexToNode(j)])
             rt.SetArcCostEvaluatorOfAllVehicles(cb)
+        # imitar (0..1): cuánto se parece al ruteador (1) frente a ahorrar camiones y km (0). Solo con lo aprendido.
+        imitar = float((payload.get('aprendido') or {}).get('imitar', 0)) if payload.get('aprendido') else 0.0
+        costo_camion = int(COSTO_CAMION_EXTRA_M * (1 - imitar))
         for v, c in enumerate(camiones):
-            rt.SetFixedCostOfVehicle(0 if carga[c['codigo']]['n'] > 0 else COSTO_CAMION_EXTRA_M, v)
+            rt.SetFixedCostOfVehicle(0 if carga[c['codigo']]['n'] > 0 else costo_camion, v)
         cap_kg = [max(0, int(c['tonelaje_max_kg'] - carga[c['codigo']]['kg'])) for c in camiones]
         cap_pos = [max(0, int(round((c['posiciones_total'] - carga[c['codigo']]['pos']) * 10))) if c.get('posiciones_total') else 10 ** 9 for c in camiones]
         demanda_kg = [0] + [int(math.ceil(s['kg'])) for s in libres]
@@ -279,20 +282,26 @@ def resolver(payload):
         rt.AddDimensionWithVehicleCapacity(rt.RegisterUnaryTransitCallback(lambda i: demanda_kg[mgr.IndexToNode(i)]), 0, cap_kg, True, 'kg')
         rt.AddDimensionWithVehicleCapacity(rt.RegisterUnaryTransitCallback(lambda i: demanda_pos[mgr.IndexToNode(i)]), 0, cap_pos, True, 'pos')
         lim = payload.get('limites') or {}
-        # Aprendido del historial (límites blandos: se pueden pasar, pero cuesta):
-        #  - un camión no suele hacer más paradas por vuelta de las que hace el ruteador
-        #  - ni más km por vuelta de lo habitual
-        if lim.get('max_paradas'):
-            dim_p = 'paradas'
-            rt.AddDimension(rt.RegisterUnaryTransitCallback(lambda i: 1 if mgr.IndexToNode(i) else 0), 0, 10 ** 6, True, dim_p)
-            dp_ = rt.GetDimensionOrDie(dim_p)
+        # Aprendido del historial (límites blandos: se pueden pasar, pero cuesta). Con imitar alto el objetivo es lo
+        # que el ruteador hace normalmente (rutas cortas y simples); con imitar bajo, lo máximo que llega a hacer.
+        def objetivo(tipico, maximo):
+            if tipico is None:
+                return maximo
+            if maximo is None:
+                return tipico
+            return tipico + (maximo - tipico) * (1 - imitar)
+        obj_par = objetivo(lim.get('paradas_tipicas'), lim.get('max_paradas'))
+        obj_km = objetivo(lim.get('km_tipicos'), lim.get('max_km'))
+        if obj_par:
+            rt.AddDimension(rt.RegisterUnaryTransitCallback(lambda i: 1 if mgr.IndexToNode(i) else 0), 0, 10 ** 6, True, 'paradas')
+            dp_ = rt.GetDimensionOrDie('paradas')
             for v in range(len(camiones)):
-                dp_.SetCumulVarSoftUpperBound(rt.End(v), int(lim['max_paradas']), int(lim.get('costo_parada_extra_m', 15000)))
-        if lim.get('max_km'):
+                dp_.SetCumulVarSoftUpperBound(rt.End(v), max(1, int(round(obj_par))), int(lim.get('costo_parada_extra_m', 15000)))
+        if obj_km:
             rt.AddDimension(rt.RegisterTransitCallback(lambda i, j: M[mgr.IndexToNode(i)][mgr.IndexToNode(j)]), 0, 10 ** 9, True, 'distancia')
             dd_ = rt.GetDimensionOrDie('distancia')
             for v in range(len(camiones)):
-                dd_.SetCumulVarSoftUpperBound(rt.End(v), int(float(lim['max_km']) * 1000), 2)
+                dd_.SetCumulVarSoftUpperBound(rt.End(v), int(float(obj_km) * 1000), 2)
         solver = rt.solver()
         for s_i, s in enumerate(libres):
             idx = mgr.NodeToIndex(s_i + 1)

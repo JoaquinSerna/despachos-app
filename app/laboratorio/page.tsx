@@ -55,6 +55,7 @@ export default function Laboratorio() {
   const [sucursal, setSucursal] = useState('LP520')
   const [desde, setDesde] = useState(hoyMenos(14))
   const [hasta, setHasta] = useState(hoyMenos(1))
+  const [imitar, setImitar] = useState(75)
   const [filas, setFilas] = useState<Fila[]>([])
   const [corriendo, setCorriendo] = useState(false)
   const [progreso, setProgreso] = useState('')
@@ -77,7 +78,7 @@ export default function Laboratorio() {
       pedidos: ps.map(p => ({ ...p, pref_camion: tipo === 'aprendido_cli' ? p.pref_con_clientes : {} })),
     }
     if (tipo !== 'puro') {
-      body.aprendido = { pares: d.pares.filter(x => ids.has(x[0]) && ids.has(x[1])), peso_afinidad_m: 8000 }
+      body.aprendido = { pares: d.pares.filter(x => ids.has(x[0]) && ids.has(x[1])), peso_afinidad_m: 8000, imitar: imitar / 100 }
       body.limites = d.limites
     }
     const res = await fetch('/api/sugerir_ortools', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -161,7 +162,7 @@ export default function Laboratorio() {
           <p style={{ margin: '0 0 12px', fontSize: 14, color: '#555', lineHeight: 1.5 }}>
             Corre los motores de sugerir sobre días que ya se programaron a mano y los compara con lo que hizo el ruteador.
             Para cada día, el modelo aprende <b>solo de los 120 días anteriores</b>, así se evalúa como si fueran pedidos nuevos.
-            Lo aprendido no depende del nombre del cliente: zonas que se mandan juntas y cuántas paradas y km hace un camión por vuelta.
+            Lo aprendido no depende del nombre del cliente: zonas que se mandan juntas y cuántas paradas y km hace un camión por vuelta. Con la barra elegís cuánto se parece al ruteador (rutas cortas y simples, como las arma él) y cuánto busca ahorrar camiones y km.
           </p>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <label style={{ fontSize: 12, color: '#666' }}>Sucursal<br />
@@ -169,6 +170,9 @@ export default function Laboratorio() {
             </label>
             <label style={{ fontSize: 12, color: '#666' }}>Desde<br /><input type="date" value={desde} onChange={e => setDesde(e.target.value)} style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid #ccc' }} /></label>
             <label style={{ fontSize: 12, color: '#666' }}>Hasta<br /><input type="date" value={hasta} onChange={e => setHasta(e.target.value)} style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid #ccc' }} /></label>
+            <label style={{ fontSize: 12, color: '#666', minWidth: 220 }}>Parecido al ruteador: <b>{imitar}%</b> · ahorro: <b>{100 - imitar}%</b><br />
+              <input type="range" min={0} max={100} step={5} value={imitar} disabled={corriendo} onChange={e => setImitar(Number(e.target.value))} style={{ width: '100%' }} />
+            </label>
             {!corriendo
               ? <button onClick={correr} style={{ padding: '10px 18px', borderRadius: 10, border: 'none', background: '#254A96', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>▶ Correr backtest</button>
               : <button onClick={() => { parar.current = true }} style={{ padding: '10px 18px', borderRadius: 10, border: 'none', background: '#991b1b', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>■ Detener</button>}

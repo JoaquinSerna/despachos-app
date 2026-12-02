@@ -20,6 +20,7 @@ const TODAS_LAS_CARDS = [
   { href: '/fin-del-dia',    icon: '🌙', titulo: 'Fin del día',        descripcion: 'Reprogramar pedidos no entregados',          disponible: true, roles: ['gerencia','ruteador','admin_flota'] },
   { href: '/abastecimiento', icon: '🏭', titulo: 'Abastecimiento',     descripcion: 'Transferencias entre sucursales',            disponible: true, roles: ['gerencia','ruteador','deposito'] },
   { href: '/metricas',       icon: '📊', titulo: 'Métricas',           descripcion: 'Ocupación de flota y tiempos de ruta',       disponible: true, roles: ['gerencia','ruteador','admin_flota'] },
+  { href: '/laboratorio',    icon: '🧪', titulo: 'Laboratorio de sugerencias', descripcion: 'Probar los botones de sugerir contra lo programado a mano', disponible: true, roles: ['gerencia'] },
   { href: '/usuarios',       icon: '👥', titulo: 'Usuarios',           descripcion: 'Gestión de usuarios y permisos',             disponible: true, roles: ['gerencia'] },
   { href: '/stock',          icon: '🏷️', titulo: 'Stock',              descripcion: 'Consulta de stock por sucursal',             disponible: true, roles: ['gerencia','admin_flota','ruteador','deposito','comercial'] },
   { href: '/pallets',        icon: '📦', titulo: 'Pallets',            descripcion: 'Devolución y reintegro de pallets',          disponible: true, roles: ['gerencia','admin_flota','ruteador','deposito','comercial'] },

@@ -315,10 +315,10 @@ def resolver(payload):
             if len(permitidos) < len(camiones):
                 rt.VehicleVar(idx).SetValues(permitidos + [-1])
             rt.AddDisjunction([idx], PENALIDAD_SIN_ASIGNAR)
-        if apr:
+        if apr and not partir:
             # Pares de zonas que el ruteador casi siempre manda juntas (afinidad alta): van en el mismo camión,
             # salvo que sumados no entren en el camión más grande del día
-            umbral = float(apr.get('umbral_juntos', 0.7))
+            umbral = float(apr.get('umbral_juntos', 0.9))
             mayor_kg = max((c['tonelaje_max_kg'] for c in camiones), default=0)
             for a_ in range(1, k + 1):
                 for b_ in range(a_ + 1, k + 1):

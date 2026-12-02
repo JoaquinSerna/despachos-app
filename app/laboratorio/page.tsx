@@ -57,6 +57,7 @@ export default function Laboratorio() {
   const [hasta, setHasta] = useState(hoyMenos(1))
   const [imitar, setImitar] = useState(75)
   const [filas, setFilas] = useState<Fila[]>([])
+  const [aprendio, setAprendio] = useState<{ tabla: { hasta_km: number | null; prob: number; casos: number }[]; limites: any; fecha: string } | null>(null)
   const [corriendo, setCorriendo] = useState(false)
   const [progreso, setProgreso] = useState('')
   const parar = useRef(false)
@@ -101,6 +102,7 @@ export default function Laboratorio() {
         const d = await res.json()
         if (!res.ok) { if (res.status === 404) continue; throw new Error(d.error ?? 'error') }
         const dia = d as Dia
+        setAprendio({ tabla: (d as any).tabla_distancia ?? [], limites: dia.limites, fecha })
         fila.pedidos = dia.pedidos.length
         fila.excluidos = dia.pedidos.filter(p => !p.coords_ok).length
         for (const v of [...new Set(dia.pedidos.map(p => p.vuelta))].sort()) {
@@ -119,13 +121,24 @@ export default function Laboratorio() {
             mm.km += km(prev, dia.deposito)
           }
           const pm = paresJuntos(man)
+          // Un par que el ruteador separó solo cuenta si podían ir juntos: misma necesidad de volcador y el pedido
+          // entraba en el camión del otro con la carga que ese camión llevaba
+          const porId = Object.fromEntries(ps.map(p => [p.id, p]))
+          const carga: Record<string, { kg: number; pos: number }> = {}
+          for (const p of ps) { const c = (carga[p.manual_camion] ??= { kg: 0, pos: 0 }); c.kg += p.peso_total_kg; c.pos += p.volumen_total_m3 }
+          const cap = Object.fromEntries(dia.camiones.map((c: any) => [c.codigo, c]))
+          const entra = (cam: string, p: Pedido) => { const c = carga[cam], k = cap[cam]; return !k || (c.kg + p.peso_total_kg <= k.tonelaje_max_kg && (!k.posiciones_total || c.pos + p.volumen_total_m3 <= k.posiciones_total)) }
+          const podian = (par: string) => {
+            const [x, y] = par.split('|'); const a = porId[x], b = porId[y]
+            return a.requiere_volcador === b.requiere_volcador && (entra(a.manual_camion, b) || entra(b.manual_camion, a))
+          }
           // Motores
           for (const t of ['puro', 'aprendido', 'aprendido_cli'] as Motor[]) {
             const r = await motor(dia, ps, t)
             const m = fila.m[t]
             m.camiones += r.camionesUsados; m.km += r.kmTotal; m.sin += Object.keys(r.sinAsignar ?? {}).length; m.pedidos += ps.length
             const pe = paresJuntos(r.asignacion)
-            for (const x of pe) { if (pm.has(x)) m.tp++; else m.fp++ }
+            for (const x of pe) { if (pm.has(x)) m.tp++; else if (podian(x)) m.fp++ }
             for (const x of pm) if (!pe.has(x)) m.fn++
           }
         }
@@ -178,8 +191,23 @@ export default function Laboratorio() {
               : <button onClick={() => { parar.current = true }} style={{ padding: '10px 18px', borderRadius: 10, border: 'none', background: '#991b1b', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>■ Detener</button>}
             <span style={{ fontSize: 13, color: '#666' }}>{progreso}</span>
           </div>
-          <div style={{ fontSize: 12, color: '#999', marginTop: 10 }}>Tarda ~1 minuto por día. Km en línea recta × 1,35 para todos (incluido el ruteador), así la comparación es pareja. Los pedidos con coordenadas a más de 150 km del depósito se excluyen.</div>
+          <div style={{ fontSize: 12, color: '#999', marginTop: 10 }}>Tarda ~1 minuto por día. Km en línea recta × 1,35 para todos (incluido el ruteador), así la comparación es pareja. La coincidencia solo cuenta los pedidos que podían ir juntos (entraban en el camión y tenían la misma necesidad de volcador). Los pedidos con coordenadas a más de 150 km del depósito se excluyen.</div>
         </div>
+
+        {aprendio && (
+          <div style={{ background: '#fff', borderRadius: 14, border: '1px solid #e0e0e0', padding: 16, marginBottom: 14 }}>
+            <div style={{ fontWeight: 700, color: '#254A96', marginBottom: 8, fontSize: 14 }}>Lo que aprendió del ruteador ({sucursal}, con los 120 días anteriores al {aprendio.fecha.split('-').reverse().join('/')})</div>
+            <div style={{ fontSize: 13, color: '#555', marginBottom: 8 }}>Dos pedidos de la misma vuelta que podían ir juntos, ¿cuántas veces los mandó en el mismo camión según la distancia entre las obras?</div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {aprendio.tabla.map((t, i) => {
+                const desde = i === 0 ? 0 : (aprendio.tabla[i - 1].hasta_km ?? 0)
+                const txt = t.hasta_km == null ? `más de ${desde} km` : i === 0 ? `menos de ${t.hasta_km * 1000} m` : `${desde < 1 ? `${desde * 1000} m` : `${desde} km`} a ${t.hasta_km} km`
+                return <div key={i} style={{ padding: '8px 12px', borderRadius: 10, background: '#f4f6fb', fontSize: 13 }}><b>{Math.round(t.prob * 100)}%</b> <span style={{ color: '#666' }}>{txt}</span></div>
+              })}
+            </div>
+            {aprendio.limites?.paradas_tipicas && <div style={{ fontSize: 13, color: '#555', marginTop: 10 }}>Un camión hace normalmente <b>{aprendio.limites.paradas_tipicas}</b> paradas y <b>{aprendio.limites.km_tipicos} km</b> por vuelta (como mucho {aprendio.limites.max_paradas} paradas y {aprendio.limites.max_km} km).</div>}
+          </div>
+        )}
 
         {filas.length > 0 && (
           <div style={{ background: '#fff', borderRadius: 14, border: '1px solid #e0e0e0', overflowX: 'auto' }}>

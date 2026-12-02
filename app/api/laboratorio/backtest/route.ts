@@ -84,7 +84,7 @@ export async function GET(req: NextRequest) {
     // ── 2. Historial anterior a la fecha (lo que el modelo puede "saber") ──
     const desde = restarDias(fecha, DIAS_HISTORIAL)
     const hist = await todo<any>((a, b) => admin.from('pedidos')
-      .select('fecha_entrega, vuelta, camion_id, latitud, longitud, cliente, tipo, estado, orden_entrega')
+      .select('fecha_entrega, vuelta, camion_id, latitud, longitud, cliente, tipo, estado, orden_entrega, peso_total_kg, volumen_total_m3, requiere_volcador')
       .eq('sucursal', sucursal).gte('fecha_entrega', desde).lt('fecha_entrega', fecha)
       .not('camion_id', 'is', null).not('latitud', 'is', null).order('fecha_entrega').range(a, b))
     const dep = DEPOSITOS[sucursal]
@@ -180,22 +180,53 @@ export async function GET(req: NextRequest) {
       }
     })
 
-    // Afinidad entre los pedidos de hoy de la misma vuelta (solo pares con más afinidad que el promedio)
+    // Afinidad aprendida por DISTANCIA (no por cliente ni por zona conocida): de dos pedidos de la misma vuelta que
+    // podían ir juntos (los dos entraban y tenían la misma necesidad de volcador), qué proporción mandó juntos el ruteador
+    const { data: capsTodas } = await admin.from('camiones_flota').select('codigo, tonelaje_max_kg, posiciones_total')
+    const capDe = new Map((capsTodas ?? []).map((c: any) => [String(c.codigo), { kg: Number(c.tonelaje_max_kg) || 99999, pos: Number(c.posiciones_total) || 0 }]))
+    const cargaHist = new Map<string, { kg: number; pos: number }>()
+    for (const h of histOk) {
+      const k = `${h.fecha_entrega}|${h.vuelta}|${h.camion_id}`
+      const c = cargaHist.get(k) ?? { kg: 0, pos: 0 }
+      c.kg += Number(h.peso_total_kg) || 0; c.pos += Number(h.volumen_total_m3) || 0
+      cargaHist.set(k, c)
+    }
+    const TRAMOS = [0.3, 1, 2, 3, 5, 10, Infinity]
+    const tramoDe = (d: number) => TRAMOS.findIndex(t => d < t)
+    const tablaDist = TRAMOS.map(() => ({ tog: 0, pos: 0 }))
+    const histPorGrupo = new Map<string, any[]>()
+    for (const h of histOk) { const k = `${h.fecha_entrega}|${h.vuelta}`; const g = histPorGrupo.get(k) ?? []; g.push(h); histPorGrupo.set(k, g) }
+    const entra = (grupo: string, cam: string, extra: any) => {
+      const c = cargaHist.get(`${grupo}|${cam}`), cap = capDe.get(cam)
+      if (!c || !cap) return true
+      return c.kg + (Number(extra.peso_total_kg) || 0) <= cap.kg && (!cap.pos || c.pos + (Number(extra.volumen_total_m3) || 0) <= cap.pos)
+    }
+    for (const [grupo, g] of histPorGrupo) {
+      const w = Math.pow(0.5, diasEntre(grupo.split('|')[0], fecha) / MEDIA_VIDA_DIAS)
+      for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) {
+        const a = g[i], b = g[j]
+        const juntos = a.camion_id === b.camion_id
+        const posible = juntos || (!!a.requiere_volcador === !!b.requiere_volcador && (entra(grupo, a.camion_id, b) || entra(grupo, b.camion_id, a)))
+        if (!posible) continue
+        const t = tablaDist[tramoDe(kmEntre({ lat: Number(a.latitud), lng: Number(a.longitud) }, { lat: Number(b.latitud), lng: Number(b.longitud) }))]
+        t.pos += w; if (juntos) t.tog += w
+      }
+    }
+    const probTramo = tablaDist.map(t => t.pos >= 3 ? t.tog / t.pos : 0)
+
     const paresHoy: [string, string, number][] = []
     for (let i = 0; i < salida.length; i++) for (let j = i + 1; j < salida.length; j++) {
       const a = salida[i], b = salida[j]
-      if (a.vuelta !== b.vuelta || !a.celda || !b.celda) continue
-      const e = pares.get(`c:${[a.celda, b.celda].sort().join('|')}`)
-      const e2 = pares.get(`m:${[a.macro!, b.macro!].sort().join('|')}`)
-      const st = e && e.pres >= 1 ? e : e2 && e2.pres >= 2 ? e2 : null
-      if (!st) continue
-      const aff = (st.tog + 2 * base) / (st.pres + 2)
-      const lift = (aff - base) / (1 - base)
-      if (lift > 0.05) paresHoy.push([a.id, b.id, Math.round(Math.min(1, lift) * 100) / 100])
+      if (a.vuelta !== b.vuelta || !a.coords_ok || !b.coords_ok) continue
+      if (a.requiere_volcador !== b.requiere_volcador) continue
+      const pr = probTramo[tramoDe(kmEntre({ lat: Number(a.latitud), lng: Number(a.longitud) }, { lat: Number(b.latitud), lng: Number(b.longitud) }))]
+      if (pr >= 0.1) paresHoy.push([a.id, b.id, Math.round(pr * 100) / 100])
     }
+    void pares; void base // la afinidad por zonas queda calculada como referencia, pero ya no se usa
 
     return NextResponse.json({
       fecha, sucursal, deposito: DEPOSITOS[sucursal], camiones, pedidos: salida, pares: paresHoy, limites,
+      tabla_distancia: TRAMOS.map((t, i) => ({ hasta_km: Number.isFinite(t) ? t : null, prob: Math.round(probTramo[i] * 100) / 100, casos: Math.round(tablaDist[i].pos) })),
       historial: { desde, hasta: restarDias(fecha, 1), pedidos: H.length, dias: new Set(H.map(h => h.grupo.split('|')[0])).size, base: Math.round(base * 100) / 100 },
     })
   } catch (e: any) {

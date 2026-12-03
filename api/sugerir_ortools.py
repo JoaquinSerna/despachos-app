@@ -20,6 +20,10 @@ from ortools.constraint_solver import pywrapcp, routing_enums_pb2
 HIERRO = ['hierro', 'barra', 'varilla', 'malla', 'vigueta', 'alambre', 'pretensado', 'armadura', 'chapa', 'perfil', 'caño', 'tubo', 'canal', 'angulo', 'ángulo', 'zingueria', 'upn', 'ipn']
 LARGO = ['chapa', 'perfil', 'caño', 'tubo', 'canal', 'angulo', 'ángulo', 'zingueria', 'upn', 'ipn']
 LARGO_EXCL = ['cloacal', 'pluvial', 'sanitario', 'desague', 'desagüe']
+# Granel suelto (por tonelada, va en volcador). El bolsón NO es granel: va con grúa como cualquier carga
+ARIDOS = ['arena', 'piedra', 'tosca', 'escombro', 'estabilizado', 'cascote', 'gravilla', 'pedregullo', 'tierra']
+# El ruteador no mezcla granel con otra carga, salvo un complemento chico en un camión con grúa y volcador
+GRANEL_COMPLEMENTO_KG = 2000
 COSTO_CAMION_EXTRA_M = 20000   # sacar un camión más "cuesta" como 20 km de ruta
 PENALIDAD_SIN_ASIGNAR = 10_000_000
 VALHALLA = ['https://valhalla1.openstreetmap.de', 'https://valhalla2.openstreetmap.de', 'https://valhalla3.openstreetmap.de']
@@ -62,13 +66,14 @@ def preparar_pedido(p):
     volcador = bool(p.get('requiere_volcador'))
     solo_hierro = bool(nombres) and all(any(k in n for k in HIERRO) for n in nombres)
     largo = any(any(k in n for k in LARGO) and not any(x in n for x in LARGO_EXCL) for n in nombres)
+    granel = volcador or any(('granel' in n or 'x tn' in n) and any(a in n for a in ARIDOS) for n in nombres)
     lat, lng = p.get('latitud'), p.get('longitud')
     return {
         'id': p['id'], 'nv': p.get('nv'), 'camion': p.get('camion_id'),
         'xy': (float(lat), float(lng)) if lat is not None and lng is not None else None,
         'dir': norm(p.get('direccion')), 'cli': norm_cliente(p.get('cliente')),
         'kg': float(p.get('peso_total_kg') or 0), 'pos': float(p.get('volumen_total_m3') or 0),
-        'volcador': volcador, 'grua': (not volcador) and (not solo_hierro), 'largo': largo,
+        'volcador': volcador, 'grua': (not volcador) and (not solo_hierro), 'largo': largo, 'granel': granel,
         # Preferencia aprendida por camión (0..1), calculada del historial por zona y tipo de carga; vacía = neutral
         'pref': {str(k): float(v) for k, v in (p.get('pref_camion') or {}).items()},
     }
@@ -220,9 +225,11 @@ def resolver(payload):
             continue
         if partir and len(miembros_nu) > 1 and any(p['id'] in partir for p in miembros_nu):
             for p in miembros_nu:
-                libres.append({'pedidos': [p], 'xy': p['xy'] or rep['xy'], 'kg': p['kg'], 'pos': p['pos'], 'largo': p['largo'], 'nolargo': not p['largo'], 'volcador': p['volcador'], 'grua': p['grua']})
+                libres.append({'pedidos': [p], 'xy': p['xy'] or rep['xy'], 'kg': p['kg'], 'pos': p['pos'], 'largo': p['largo'], 'nolargo': not p['largo'], 'volcador': p['volcador'], 'grua': p['grua'],
+                               'granel': p['granel'], 'otra_kg': 0.0 if p['granel'] else max(p['kg'], 1.0)})
             continue
-        libres.append({'pedidos': miembros_nu, 'xy': rep['xy'], 'kg': kg, 'pos': pos, 'largo': largo, 'nolargo': nolargo, 'volcador': volc, 'grua': grua})
+        libres.append({'pedidos': miembros_nu, 'xy': rep['xy'], 'kg': kg, 'pos': pos, 'largo': largo, 'nolargo': nolargo, 'volcador': volc, 'grua': grua,
+                       'granel': any(p['granel'] for p in miembros_nu), 'otra_kg': sum(max(p['kg'], 1.0) for p in miembros_nu if not p['granel'])})
 
     rutas, distancias = [], 'n/a'
     if libres and camiones:
@@ -332,6 +339,21 @@ def resolver(payload):
                 if (A['largo'] and B['nolargo']) or (A['nolargo'] and B['largo']):
                     va, vb = rt.VehicleVar(mgr.NodeToIndex(a + 1)), rt.VehicleVar(mgr.NodeToIndex(b + 1))
                     solver.Add(solver.Sum([solver.IsDifferentVar(va, vb), solver.IsEqualCstVar(va, -1), solver.IsEqualCstVar(vb, -1)]) >= 1)
+
+        # granel suelto no viaja con otra carga de otra obra (en la misma obra ya van juntos por el agrupamiento);
+        # excepción aprendida del ruteador: complemento chico (<= 2 t) en un camión con grúa y volcador
+        mixtos = [v for v, c in enumerate(camiones) if c.get('volcador') and c.get('grua_hidraulica')]
+        for a in range(k):
+            for b in range(a + 1, k):
+                A, B = libres[a], libres[b]
+                otra = (B['otra_kg'] if A['granel'] else 0) + (A['otra_kg'] if B['granel'] else 0)
+                if otra <= 0:
+                    continue
+                va, vb = rt.VehicleVar(mgr.NodeToIndex(a + 1)), rt.VehicleVar(mgr.NodeToIndex(b + 1))
+                ok = [solver.IsDifferentVar(va, vb), solver.IsEqualCstVar(va, -1), solver.IsEqualCstVar(vb, -1)]
+                if otra <= GRANEL_COMPLEMENTO_KG and mixtos:
+                    ok.append(solver.IsMemberVar(va, mixtos))
+                solver.Add(solver.Sum(ok) >= 1)
 
         def resolver_con(estrategia):
             p = pywrapcp.DefaultRoutingSearchParameters()
